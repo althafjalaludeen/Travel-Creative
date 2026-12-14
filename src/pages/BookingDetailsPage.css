@@ -1,0 +1,89 @@
+.tc-booking-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.tc-details-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.tc-details-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.tc-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.tc-kv__label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.tc-kv__value {
+  margin-top: 3px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.tc-kv__full {
+  grid-column: 1 / -1;
+}
+
+.tc-payment-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.tc-payment-box {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.tc-payment-box__value {
+  margin-top: 4px;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tc-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.tc-status-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .tc-details-grid,
+  .tc-payment-summary {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .tc-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}

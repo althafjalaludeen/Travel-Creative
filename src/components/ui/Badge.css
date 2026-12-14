@@ -1,0 +1,50 @@
+.tc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tc-badge__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background-color: currentColor;
+}
+
+.tc-badge--neutral {
+  background-color: var(--bg-surface-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.tc-badge--info {
+  background-color: var(--status-info-bg);
+  color: var(--status-info);
+}
+
+.tc-badge--success {
+  background-color: var(--status-success-bg);
+  color: var(--status-success);
+}
+
+.tc-badge--warning {
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning);
+}
+
+.tc-badge--danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+
+.tc-badge--teal {
+  background-color: var(--accent-secondary-soft);
+  color: var(--accent-secondary);
+}

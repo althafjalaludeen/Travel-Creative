@@ -1,0 +1,141 @@
+@baseUrl = http://127.0.0.1:8000
+@accessToken = REPLACE_WITH_ACCESS_TOKEN
+@refreshToken = REPLACE_WITH_REFRESH_TOKEN
+
+### 1. Administrator Login
+POST {{baseUrl}}/api/auth/login/
+Content-Type: application/json
+
+{
+  "email": "admin@travelcreative.co",
+  "password": "StrongAdminPassword123!"
+}
+
+### 2. Token Refresh
+POST {{baseUrl}}/api/auth/token/refresh/
+Content-Type: application/json
+
+{
+  "refresh": "{{refreshToken}}"
+}
+
+### 3. Current User Profile
+GET {{baseUrl}}/api/auth/me/
+Authorization: Bearer {{accessToken}}
+
+### 4. Organization Setup (Initial Admin Only, Once)
+POST {{baseUrl}}/api/organization/setup/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "name": "TravelCreative Agency",
+  "email": "hello@travelcreative.co",
+  "phone_number": "+1-415-555-0190",
+  "address": "450 Market Street, Suite 400",
+  "city": "San Francisco",
+  "state": "CA",
+  "country": "United States"
+}
+
+### 5. Organization Retrieval (Admin or Employee)
+GET {{baseUrl}}/api/organization/
+Authorization: Bearer {{accessToken}}
+
+### 6. Organization Update (Admin Owner Only)
+PATCH {{baseUrl}}/api/organization/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "phone_number": "+1-415-555-0199",
+  "city": "San Francisco"
+}
+
+### 7. Employee Creation (Admin Only)
+POST {{baseUrl}}/api/employees/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "username": "liam.chen",
+  "first_name": "Liam",
+  "last_name": "Chen",
+  "email": "liam@travelcreative.co",
+  "phone_number": "+1-415-555-0144",
+  "password": "TempEmployeePass123!"
+}
+
+### 8. Employee Listing (Admin Only)
+GET {{baseUrl}}/api/employees/
+Authorization: Bearer {{accessToken}}
+
+### 9. Employee Detail (Admin Only, Same Organization)
+GET {{baseUrl}}/api/employees/2/
+Authorization: Bearer {{accessToken}}
+
+### 10. Employee Update / Deactivate (Admin Only, Same Organization)
+PATCH {{baseUrl}}/api/employees/2/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "phone_number": "+1-415-555-0145",
+  "is_active": false
+}
+
+### 11. List Bookings (Search, Filters, Date View, Pagination)
+GET {{baseUrl}}/api/bookings/?view=upcoming&search=Positano&page=1&page_size=10
+Authorization: Bearer {{accessToken}}
+
+### 12. Create Booking (Combined Booking)
+POST {{baseUrl}}/api/bookings/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "category": "COMBINED",
+  "status": "PENDING",
+  "customer_name": "Amelia Brooks",
+  "customer_phone": "+1-415-555-0188",
+  "customer_email": "amelia.brooks@example.com",
+  "customer_alt_phone": "+1-415-555-0189",
+  "destination": "Positano, Italy",
+  "trip_start_date": "2027-01-12",
+  "trip_end_date": "2027-01-19",
+  "number_of_travellers": 2,
+  "travel_notes": "Prefer morning flights and private airport transfer.",
+  "itinerary_description": "Day 1: Naples arrival & transfer. Day 2-6: Amalfi coast tour.",
+  "hotel_name": "Le Sirenuse",
+  "hotel_location": "Positano, Campania",
+  "hotel_contact_number": "+39 089 875066",
+  "check_in_date": "2027-01-12",
+  "check_out_date": "2027-01-19",
+  "number_of_rooms": 1,
+  "room_type": "Sea View Junior Suite",
+  "special_hotel_instructions": "Honeymoon welcome amenities requested.",
+  "total_amount": "6420.00",
+  "advance_amount": "2000.00"
+}
+
+### 13. Booking Details
+GET {{baseUrl}}/api/bookings/1/
+Authorization: Bearer {{accessToken}}
+
+### 14. Update Booking / Cancel Booking
+PATCH {{baseUrl}}/api/bookings/1/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "status": "CONFIRMED",
+  "advance_amount": "3210.00"
+}
+
+### 15. Delete Booking (Admin Only)
+DELETE {{baseUrl}}/api/bookings/1/
+Authorization: Bearer {{accessToken}}
+
+### 16. Booking Dashboard Stats
+GET {{baseUrl}}/api/bookings/stats/
+Authorization: Bearer {{accessToken}}

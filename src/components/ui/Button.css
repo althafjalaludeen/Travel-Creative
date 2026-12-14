@@ -1,0 +1,99 @@
+.tc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    box-shadow var(--transition-fast),
+    transform var(--transition-fast);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.tc-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.tc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Sizes */
+.tc-btn--sm {
+  height: 32px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.tc-btn--md {
+  height: 36px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.tc-btn--lg {
+  height: 42px;
+  padding: 0 var(--space-5);
+  font-size: var(--text-base);
+}
+
+.tc-btn--icon {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
+.tc-btn--icon-sm {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+/* Variants */
+.tc-btn--primary {
+  background-color: var(--accent-primary);
+  color: var(--text-on-accent);
+  box-shadow: var(--shadow-xs);
+}
+
+.tc-btn--primary:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+}
+
+.tc-btn--secondary {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-xs);
+}
+
+.tc-btn--secondary:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+}
+
+.tc-btn--ghost {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+
+.tc-btn--ghost:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.tc-btn--danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+
+.tc-btn--danger:hover:not(:disabled) {
+  background-color: var(--status-danger);
+  color: var(--text-on-accent);
+}

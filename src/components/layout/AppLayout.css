@@ -1,0 +1,39 @@
+.tc-shell {
+  min-height: 100vh;
+  display: flex;
+  background-color: var(--bg-app);
+}
+
+.tc-shell__main {
+  flex: 1;
+  min-width: 0;
+  margin-left: var(--sidebar-width);
+  display: flex;
+  flex-direction: column;
+  transition: margin-left var(--transition-base);
+}
+
+.tc-shell--collapsed .tc-shell__main {
+  margin-left: var(--sidebar-collapsed-width);
+}
+
+.tc-shell__content {
+  width: 100%;
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: var(--space-6);
+  flex: 1;
+}
+
+@media (max-width: 1024px) {
+  .tc-shell__main,
+  .tc-shell--collapsed .tc-shell__main {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .tc-shell__content {
+    padding: var(--space-4);
+  }
+}
