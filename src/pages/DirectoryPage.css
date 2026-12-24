@@ -1,0 +1,49 @@
+.tc-directory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.tc-directory__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.tc-directory__search {
+  width: 100%;
+  max-width: 340px;
+}
+
+.tc-directory__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.tc-directory__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.tc-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .tc-directory__search {
+    max-width: 100%;
+  }
+
+  .tc-directory__row {
+    grid-template-columns: 1fr;
+  }
+}

@@ -237,3 +237,281 @@ class BookingAPITests(APITestCase):
         stats_res = self.client.get(reverse('booking-stats'))
         self.assertEqual(stats_res.status_code, status.HTTP_200_OK)
         self.assertEqual(stats_res.data['total'], 13)
+
+
+import importlib
+from .models import Destination, Hotel, ItineraryStop
+
+
+class MultiStopAndDirectoryTests(APITestCase):
+    def setUp(self):
+        self.today = timezone.now().astimezone(KOLKATA_TZ).date()
+
+        self.admin_a = User.objects.create_user(
+            email='admin.ms@bookings.test',
+            username='admin_ms',
+            first_name='Alice',
+            last_name='Owner',
+            password='StrongPassword123!',
+            role=User.Role.ADMIN,
+        )
+        self.org_a = Organization.objects.create(
+            name='MultiStop Agency',
+            email='ms@bookings.test',
+            owner=self.admin_a,
+        )
+        self.admin_a.organization = self.org_a
+        self.admin_a.save(update_fields=['organization'])
+
+        self.emp_a = User.objects.create_user(
+            email='emp.ms@bookings.test',
+            username='emp_ms',
+            first_name='Liam',
+            last_name='Staff',
+            password='StrongPassword123!',
+            role=User.Role.EMPLOYEE,
+            organization=self.org_a,
+        )
+
+        self.admin_b = User.objects.create_user(
+            email='admin.other@bookings.test',
+            username='admin_other_ms',
+            first_name='Bob',
+            last_name='Owner',
+            password='StrongPassword123!',
+            role=User.Role.ADMIN,
+        )
+        self.org_b = Organization.objects.create(
+            name='Other Agency MS',
+            email='other@bookings.test',
+            owner=self.admin_b,
+        )
+        self.admin_b.organization = self.org_b
+        self.admin_b.save(update_fields=['organization'])
+
+    def _auth_as(self, email):
+        res = self.client.post(
+            reverse('auth-login'),
+            {'email': email, 'password': 'StrongPassword123!'},
+            format='json',
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")
+
+    def test_multi_stop_booking_with_mixed_hotels_and_travel_gap(self):
+        self._auth_as('emp.ms@bookings.test')
+        d1 = self.today + timedelta(days=10)
+        d2 = self.today + timedelta(days=12)
+        d3 = self.today + timedelta(days=14)  # 2-day travel gap allowed
+        d4 = self.today + timedelta(days=16)
+
+        payload = {
+            'category': 'COMBINED',
+            'status': 'CONFIRMED',
+            'customer_name': 'Rohan Kapoor',
+            'customer_phone': '+91 98111 22334',
+            'number_of_travellers': 2,
+            'total_amount': '60000.00',
+            'advance_amount': '20000.00',
+            'stops': [
+                {
+                    'order': 1,
+                    'destination_name': 'Delhi',
+                    'arrival_date': str(d1),
+                    'departure_date': str(d2),
+                    'hotel_name': 'The Imperial',
+                    'hotel_location': 'Janpath',
+                    'check_in_date': str(d1),
+                    'check_out_date': str(d2),
+                    'number_of_rooms': 1,
+                    'room_type': 'Heritage',
+                    'save_hotel_to_directory': True,
+                    'save_destination_to_directory': True,
+                },
+                {
+                    'order': 2,
+                    'destination_name': 'Rishikesh',
+                    'arrival_date': str(d3),
+                    'departure_date': str(d4),
+                    # Destination without hotel
+                },
+            ],
+        }
+        res = self.client.post(reverse('booking-list-create'), payload, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(res.data['stops']), 2)
+        self.assertEqual(res.data['destination'], 'Delhi → Rishikesh')
+        self.assertEqual(Hotel.objects.filter(organization=self.org_a, name='The Imperial').count(), 1)
+        self.assertEqual(Destination.objects.filter(organization=self.org_a, name='Delhi').count(), 1)
+
+    def test_chronological_and_hotel_consistency_validation(self):
+        self._auth_as('emp.ms@bookings.test')
+        d1 = self.today + timedelta(days=5)
+        d2 = self.today + timedelta(days=8)
+
+        # Hotel check-out after stop departure must fail
+        bad_hotel = {
+            'category': 'COMBINED',
+            'customer_name': 'Date Test',
+            'customer_phone': '+91 98111 22334',
+            'stops': [
+                {
+                    'order': 1,
+                    'destination_name': 'Goa',
+                    'arrival_date': str(d1),
+                    'departure_date': str(d2),
+                    'hotel_name': 'Taj Fort',
+                    'check_in_date': str(d1),
+                    'check_out_date': str(d2 + timedelta(days=1)),
+                }
+            ],
+        }
+        res1 = self.client.post(reverse('booking-list-create'), bad_hotel, format='json')
+        self.assertEqual(res1.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Overlapping stop 2 before stop 1 ends must fail
+        overlap_stops = {
+            'category': 'TRIP',
+            'customer_name': 'Overlap Test',
+            'customer_phone': '+91 98111 22334',
+            'stops': [
+                {
+                    'order': 1,
+                    'destination_name': 'Jaipur',
+                    'arrival_date': str(d1),
+                    'departure_date': str(d2),
+                },
+                {
+                    'order': 2,
+                    'destination_name': 'Udaipur',
+                    'arrival_date': str(d1 + timedelta(days=1)),
+                    'departure_date': str(d2 + timedelta(days=2)),
+                },
+            ],
+        }
+        res2 = self.client.post(reverse('booking-list-create'), overlap_stops, format='json')
+        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_shared_directory_visibility_isolation_and_snapshot_independence(self):
+        self._auth_as('emp.ms@bookings.test')
+        dest_res = self.client.post(
+            reverse('destination-list-create'),
+            {'name': 'Manali', 'state': 'Himachal Pradesh', 'country': 'India'},
+            format='json',
+        )
+        self.assertEqual(dest_res.status_code, status.HTTP_201_CREATED)
+
+        hotel_res = self.client.post(
+            reverse('hotel-list-create'),
+            {
+                'destination': dest_res.data['id'],
+                'name': 'Span Resort',
+                'address': 'Kullu-Manali Highway',
+                'contact_number': '+91 1902 240138',
+                'available_room_types': 'Cottage, Suite',
+            },
+            format='json',
+        )
+        self.assertEqual(hotel_res.status_code, status.HTTP_201_CREATED)
+        hotel_id = hotel_res.data['id']
+
+        # Admin in same org sees and can use the hotel
+        self._auth_as('admin.ms@bookings.test')
+        list_hotels = self.client.get(reverse('hotel-list-create'))
+        self.assertEqual(len(list_hotels.data), 1)
+
+        d1 = self.today + timedelta(days=3)
+        d2 = self.today + timedelta(days=6)
+        bk_res = self.client.post(
+            reverse('booking-list-create'),
+            {
+                'category': 'HOTEL',
+                'customer_name': 'Snapshot Guest',
+                'customer_phone': '+91 9876500001',
+                'stops': [
+                    {
+                        'order': 1,
+                        'destination': dest_res.data['id'],
+                        'destination_name': 'Manali',
+                        'hotel': hotel_id,
+                        'hotel_name': 'Span Resort',
+                        'hotel_location': 'Kullu-Manali Highway',
+                        'hotel_contact_number': '+91 1902 240138',
+                        'check_in_date': str(d1),
+                        'check_out_date': str(d2),
+                        'room_type': 'Cottage',
+                    }
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(bk_res.status_code, status.HTTP_201_CREATED)
+        bk_id = bk_res.data['id']
+
+        # Update master hotel -> existing booking snapshot must NOT change
+        patch_hotel = self.client.patch(
+            reverse('hotel-detail', kwargs={'pk': hotel_id}),
+            {'name': 'Span Resort & Spa Updated', 'contact_number': '+91 1902 999999'},
+            format='json',
+        )
+        self.assertEqual(patch_hotel.status_code, status.HTTP_200_OK)
+
+        bk_detail = self.client.get(reverse('booking-detail', kwargs={'pk': bk_id}))
+        self.assertEqual(bk_detail.data['stops'][0]['hotel_name'], 'Span Resort')
+        self.assertEqual(bk_detail.data['stops'][0]['hotel_contact_number'], '+91 1902 240138')
+
+        # Deleting referenced hotel is blocked (must deactivate instead)
+        del_hotel = self.client.delete(reverse('hotel-detail', kwargs={'pk': hotel_id}))
+        self.assertEqual(del_hotel.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Other organization cannot access this hotel
+        self._auth_as('admin.other@bookings.test')
+        other_hotel = self.client.get(reverse('hotel-detail', kwargs={'pk': hotel_id}))
+        self.assertEqual(other_hotel.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_reverse_legacy_migration_preserves_employee_modified_stops(self):
+        migration_mod = importlib.import_module(
+            'bookings.migrations.0003_migrate_existing_bookings_to_stops'
+        )
+        from django.apps import apps
+
+        bk = Booking.objects.create(
+            category=Booking.Category.HOTEL,
+            organization=self.org_a,
+            created_by=self.admin_a,
+            updated_by=self.admin_a,
+            customer_name='Legacy Guest',
+            customer_phone='+91 9800000001',
+            destination='Shimla',
+            hotel_name='Wildflower Hall',
+            check_in_date=self.today + timedelta(days=2),
+            check_out_date=self.today + timedelta(days=4),
+        )
+        unmodified_stop = ItineraryStop.objects.create(
+            booking=bk,
+            order=1,
+            destination_name='Shimla',
+            hotel_name='Wildflower Hall',
+            is_migrated_legacy=True,
+            migrated_modified=False,
+        )
+        modified_legacy_stop = ItineraryStop.objects.create(
+            booking=bk,
+            order=2,
+            destination_name='Kufri',
+            is_migrated_legacy=True,
+            migrated_modified=True,
+        )
+        employee_created_stop = ItineraryStop.objects.create(
+            booking=bk,
+            order=3,
+            destination_name='Chail',
+            is_migrated_legacy=False,
+            migrated_modified=False,
+        )
+
+        # Reverse migration must delete ONLY unmodified_stop
+        migration_mod.backwards_remove_unmodified_legacy_stops(apps, None)
+
+        self.assertFalse(ItineraryStop.objects.filter(pk=unmodified_stop.pk).exists())
+        self.assertTrue(ItineraryStop.objects.filter(pk=modified_legacy_stop.pk).exists())
+        self.assertTrue(ItineraryStop.objects.filter(pk=employee_created_stop.pk).exists())

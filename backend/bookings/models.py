@@ -3,6 +3,7 @@ import secrets
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 
@@ -86,7 +87,9 @@ class Booking(models.Model):
     hotel_location = models.CharField(max_length=255, blank=True)
     hotel_contact_number = models.CharField(max_length=30, blank=True)
     check_in_date = models.DateField(null=True, blank=True)
+    check_in_time = models.TimeField(null=True, blank=True)
     check_out_date = models.DateField(null=True, blank=True)
+    check_out_time = models.TimeField(null=True, blank=True)
     number_of_rooms = models.PositiveIntegerField(
         null=True,
         blank=True,
@@ -139,3 +142,166 @@ class Booking(models.Model):
 
     def __str__(self):
         return f'{self.booking_reference} - {self.customer_name}'
+
+
+class Destination(models.Model):
+    """Organization-wide shared destination directory."""
+
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.CASCADE,
+        related_name='destinations',
+    )
+    name = models.CharField(max_length=255)
+    state = models.CharField(max_length=120, blank=True)
+    country = models.CharField(max_length=120, blank=True, default='India')
+    notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='created_destinations',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='updated_destinations',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'state']
+        constraints = [
+            models.UniqueConstraint(
+                Lower('name'),
+                Lower('state'),
+                Lower('country'),
+                models.F('organization'),
+                name='uniq_destination_org_name_state_country_ci',
+            )
+        ]
+
+    def __str__(self):
+        parts = [self.name, self.state, self.country]
+        return ', '.join([p for p in parts if p])
+
+
+class Hotel(models.Model):
+    """Organization-wide shared hotel directory."""
+
+    organization = models.ForeignKey(
+        'organizations.Organization',
+        on_delete=models.CASCADE,
+        related_name='hotels',
+    )
+    destination = models.ForeignKey(
+        Destination,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='hotels',
+    )
+    destination_name = models.CharField(max_length=255, blank=True)
+    name = models.CharField(max_length=255)
+    address = models.CharField(max_length=255, blank=True)
+    contact_number = models.CharField(max_length=30, blank=True)
+    email = models.EmailField(blank=True)
+    website = models.URLField(blank=True)
+    available_room_types = models.TextField(blank=True)
+    notes = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='created_hotels',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='updated_hotels',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(
+                Lower('name'),
+                Lower('destination_name'),
+                models.F('organization'),
+                name='uniq_hotel_org_name_dest_ci',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.destination_name})' if self.destination_name else self.name
+
+
+class ItineraryStop(models.Model):
+    """Ordered destination stop and optional hotel stay snapshot belonging to a booking."""
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.CASCADE,
+        related_name='stops',
+    )
+    order = models.PositiveIntegerField(default=1)
+
+    # Destination (optional master link + preserved snapshot)
+    destination = models.ForeignKey(
+        Destination,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='itinerary_stops',
+    )
+    destination_name = models.CharField(max_length=255, blank=True)
+    arrival_date = models.DateField(null=True, blank=True)
+    departure_date = models.DateField(null=True, blank=True)
+
+    # Optional Hotel Stay (optional master link + booking-specific snapshot)
+    hotel = models.ForeignKey(
+        Hotel,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='itinerary_stops',
+    )
+    hotel_name = models.CharField(max_length=255, blank=True)
+    hotel_location = models.CharField(max_length=255, blank=True)
+    hotel_contact_number = models.CharField(max_length=30, blank=True)
+    check_in_date = models.DateField(null=True, blank=True)
+    check_in_time = models.TimeField(null=True, blank=True)
+    check_out_date = models.DateField(null=True, blank=True)
+    check_out_time = models.TimeField(null=True, blank=True)
+    number_of_rooms = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+    )
+    room_type = models.CharField(max_length=120, blank=True)
+    hotel_instructions = models.TextField(blank=True)
+
+    notes = models.TextField(blank=True)
+
+    # Migration safety markers: reverse migration only deletes unmodified legacy-migrated stops
+    is_migrated_legacy = models.BooleanField(default=False, editable=False)
+    migrated_modified = models.BooleanField(default=False, editable=False)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'arrival_date', 'id']
+        indexes = [
+            models.Index(fields=['booking', 'order']),
+            models.Index(fields=['arrival_date']),
+            models.Index(fields=['check_in_date']),
+            models.Index(fields=['check_out_date']),
+        ]
+
+    def __str__(self):
+        label = self.destination_name or self.hotel_name or f'Stop {self.order}'
+        return f'{self.booking.booking_reference} #{self.order}: {label}'

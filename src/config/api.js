@@ -9,4 +9,11 @@ export const API_ENDPOINTS = {
   ORGANIZATION: '/api/organization/',
   BOOKINGS: '/api/bookings/',
   BOOKING_STATS: '/api/bookings/stats/',
+  DESTINATIONS: '/api/destinations/',
+  HOTELS: '/api/hotels/',
+  REMINDERS: '/api/reminders/',
+  REMINDER_DUE_CARDS: '/api/reminders/due-cards/',
+  ORG_REMINDER_SETTINGS: '/api/settings/reminders/',
+  USER_NOTIFICATION_PREFS: '/api/settings/notifications/',
+  PUSH_SUBSCRIPTIONS: '/api/push-subscriptions/',
 };

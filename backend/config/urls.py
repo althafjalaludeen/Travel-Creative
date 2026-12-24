@@ -9,6 +9,8 @@ urlpatterns = [
     path('api/employees/', include('accounts.employee_urls')),
     path('api/organization/', include('organizations.urls')),
     path('api/bookings/', include('bookings.urls')),
+    path('api/', include('bookings.directory_urls')),
+    path('api/', include('reminders.urls')),
 ]
 
 if settings.DEBUG:

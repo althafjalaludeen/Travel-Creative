@@ -1,74 +1,98 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import {
-  Ban,
+  ArrowRight,
+  Bell,
   Briefcase,
+  Building,
+  Calendar,
   CalendarCheck,
   CheckCircle2,
   Clock,
-  PlaneTakeoff,
+  Plane,
   Plus,
-  Search,
-  X,
+  Users,
+  Zap,
 } from 'lucide-react';
-import {
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  EmptyState,
-  Input,
-  LoadingState,
-  PageHeader,
-  Table,
-} from '../components/ui';
+import heroLight from '../assets/hero-light.jpg';
+import heroDark from '../assets/hero-dark.jpg';
+import { Badge, EmptyState, LoadingState } from '../components/ui';
 import { useAuth } from '../context/useAuth';
+import { useTheme } from '../context/useTheme';
 import { bookingService } from '../services/bookingService';
 import { getUserDisplayName } from '../utils/userDisplay';
 import {
   STATUS_BADGE_VARIANT,
-  formatCurrency,
-  formatDateRange,
   formatShortDate,
-  getCategoryLabel,
   getStatusLabel,
 } from '../utils/bookingFormatters';
 import './OverviewPage.css';
 
-function getGreeting() {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
-}
-
-function formatCurrentDate() {
-  return new Intl.DateTimeFormat('en-IN', {
-    weekday: 'long',
-    month: 'long',
+function formatHeroDate() {
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'short',
+    month: 'short',
     day: 'numeric',
     year: 'numeric',
     timeZone: 'Asia/Kolkata',
   }).format(new Date());
 }
 
-function filterBookingsByQuery(list = [], query = '') {
-  if (!query) return list;
-  return list.filter(
-    (b) =>
-      (b.booking_reference || '').toLowerCase().includes(query) ||
-      (b.customer_name || '').toLowerCase().includes(query) ||
-      (b.destination || '').toLowerCase().includes(query) ||
-      (b.hotel_name || '').toLowerCase().includes(query)
+function getKolkataTodayIso() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date());
+}
+
+function calcNights(startStr, endStr) {
+  if (!startStr || !endStr) return null;
+  const start = new Date(`${startStr}T00:00:00Z`);
+  const end = new Date(`${endStr}T00:00:00Z`);
+  const diff = Math.round((end - start) / (1000 * 60 * 60 * 24));
+  return diff > 0 ? diff : null;
+}
+
+function getRelativeBadge(dateStr, todayIso) {
+  if (!dateStr) return null;
+  const target = new Date(`${dateStr}T00:00:00Z`);
+  const today = new Date(`${todayIso}T00:00:00Z`);
+  const diffDays = Math.round((target - today) / (1000 * 60 * 60 * 24));
+  if (diffDays === 0) return { label: 'Today', variant: 'warning' };
+  if (diffDays === 1) return { label: 'Tomorrow', variant: 'teal' };
+  if (diffDays > 1) return { label: `In ${diffDays} Days`, variant: 'neutral' };
+  return null;
+}
+
+function extractNextCheckin(booking, todayIso) {
+  const stops = Array.isArray(booking.stops) ? booking.stops : [];
+  const upcomingStop = stops.find(
+    (s) => s.check_in_date && s.check_in_date >= todayIso && (s.hotel_name || s.destination_name)
   );
+  if (upcomingStop) {
+    return {
+      hotelName: upcomingStop.hotel_name || upcomingStop.destination_name,
+      checkInDate: upcomingStop.check_in_date,
+      nights: calcNights(upcomingStop.check_in_date, upcomingStop.check_out_date),
+    };
+  }
+  return {
+    hotelName: booking.hotel_name || booking.destination || 'Hotel Stay',
+    checkInDate: booking.check_in_date,
+    nights: calcNights(booking.check_in_date, booking.check_out_date),
+  };
 }
 
 export function OverviewPage() {
-  const { user } = useAuth();
+  const { user, organization } = useAuth();
+  const { theme } = useTheme();
   const navigate = useNavigate();
+  const outletContext = useOutletContext() || {};
+  const dueCount = outletContext.dueCount ?? 0;
+  const dueGroups = useMemo(
+    () => outletContext.dueGroups || [],
+    [outletContext.dueGroups]
+  );
 
-  const [searchQuery, setSearchQuery] = useState('');
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -85,7 +109,7 @@ export function OverviewPage() {
         }
       } catch (err) {
         if (active) {
-          setError(err?.message || 'Unable to load booking overview.');
+          setError(err?.message || 'Unable to load dashboard statistics.');
         }
       } finally {
         if (active) setLoading(false);
@@ -98,341 +122,333 @@ export function OverviewPage() {
     };
   }, []);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const todayIso = useMemo(() => getKolkataTodayIso(), []);
+  const firstName = user?.first_name || getUserDisplayName(user).split(' ')[0];
+  const isAdmin = user?.role === 'ADMIN';
 
-  const todaysBookings = useMemo(
-    () => filterBookingsByQuery(stats?.todays_bookings, normalizedQuery),
-    [stats, normalizedQuery]
-  );
+  const upcomingCheckins = useMemo(() => {
+    const list = stats?.upcoming_checkins || [];
+    return list.slice(0, 3).map((bk) => {
+      const info = extractNextCheckin(bk, todayIso);
+      return {
+        id: bk.id,
+        ...info,
+        badge: getRelativeBadge(info.checkInDate, todayIso),
+      };
+    });
+  }, [stats, todayIso]);
 
-  const upcomingCheckins = useMemo(
-    () => filterBookingsByQuery(stats?.upcoming_checkins, normalizedQuery),
-    [stats, normalizedQuery]
-  );
+  const todaysScheduleItems = useMemo(() => {
+    const items = [];
+    const todaysBookings = stats?.todays_bookings || [];
+    todaysBookings.slice(0, 3).forEach((bk) => {
+      items.push({
+        id: `bk-${bk.id}`,
+        bookingId: bk.id,
+        time: bk.check_in_date === todayIso ? 'Check-in' : 'Trip Day',
+        title: `${bk.hotel_name || bk.destination || bk.customer_name}`,
+        subtitle: `Booking #${bk.booking_reference}`,
+      });
+    });
 
-  const recentBookings = useMemo(
-    () => filterBookingsByQuery(stats?.recent_bookings, normalizedQuery),
-    [stats, normalizedQuery]
-  );
+    dueGroups.slice(0, Math.max(0, 3 - items.length)).forEach((grp) => {
+      items.push({
+        id: `rem-${grp.group_key}`,
+        bookingId: grp.booking_id,
+        time: 'Reminder',
+        title: `${grp.customer_name}`,
+        subtitle: `Booking #${grp.booking_reference}`,
+      });
+    });
 
-  const summaryCards = [
+    return items;
+  }, [stats, dueGroups, todayIso]);
+
+  const recentBookings = useMemo(() => (stats?.recent_bookings || []).slice(0, 3), [stats]);
+
+  const statCards = [
     {
       id: 'total',
       label: 'Total Bookings',
       value: stats?.total ?? 0,
-      trend: 'All agency records',
-      accent: 'primary',
-      icon: Briefcase,
+      sub: organization?.name || 'All agency records',
+      icon: Plane,
+      tone: 'green',
       to: '/bookings',
     },
     {
-      id: 'pending',
-      label: 'Pending',
-      value: stats?.pending ?? 0,
-      trend: 'Awaiting confirmation',
-      accent: 'warning',
-      icon: Clock,
-      to: '/bookings?status=PENDING',
+      id: 'upcoming',
+      label: 'Upcoming Trips',
+      value: stats?.upcoming ?? 0,
+      sub: `${stats?.today ?? 0} today · ${stats?.tomorrow ?? 0} tomorrow`,
+      icon: Calendar,
+      tone: 'gold',
+      to: '/bookings?view=upcoming',
     },
     {
-      id: 'confirmed',
-      label: 'Confirmed',
-      value: stats?.confirmed ?? 0,
-      trend: 'Ready for travel',
-      accent: 'teal',
-      icon: CalendarCheck,
+      id: 'active',
+      label: 'Confirmed & Ongoing',
+      value: (stats?.confirmed ?? 0) + (stats?.ongoing ?? 0),
+      sub: `${stats?.pending ?? 0} pending confirmation`,
+      icon: CheckCircle2,
+      tone: 'green',
       to: '/bookings?status=CONFIRMED',
     },
     {
-      id: 'ongoing',
-      label: 'Ongoing',
-      value: stats?.ongoing ?? 0,
-      trend: 'Active today',
-      accent: 'primary',
-      icon: PlaneTakeoff,
-      to: '/bookings?view=ongoing',
-    },
-    {
-      id: 'completed',
-      label: 'Completed',
-      value: stats?.completed ?? 0,
-      trend: 'Finished trips',
-      accent: 'teal',
-      icon: CheckCircle2,
-      to: '/bookings?view=completed',
-    },
-    {
-      id: 'cancelled',
-      label: 'Cancelled',
-      value: stats?.cancelled ?? 0,
-      trend: 'Historical archive',
-      accent: 'neutral',
-      icon: Ban,
-      to: '/bookings?view=cancelled',
+      id: 'reminders',
+      label: 'Pending Reminders',
+      value: dueCount,
+      sub: dueCount > 0 ? 'Action required' : 'All caught up',
+      icon: Bell,
+      tone: 'gold',
+      to: '/reminders',
+      linkLabel: 'View All',
     },
   ];
-
-  const bookingColumns = [
-    {
-      key: 'booking_reference',
-      header: 'Booking',
-      render: (row) => (
-        <Link to={`/bookings/${row.id}`} className="tc-booking-id" style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>
-          {row.booking_reference}
-        </Link>
-      ),
-    },
-    {
-      key: 'customer_name',
-      header: 'Customer',
-      render: (row) => (
-        <div>
-          <div className="tc-booking-client">{row.customer_name}</div>
-          <div className="tc-booking-sub">{getCategoryLabel(row.category)}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'destination',
-      header: 'Destination / Hotel',
-      render: (row) => row.destination || row.hotel_name || '—',
-    },
-    {
-      key: 'dates',
-      header: 'Dates',
-      render: (row) =>
-        formatDateRange(
-          row.trip_start_date || row.check_in_date,
-          row.trip_end_date || row.check_out_date
-        ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (row) => (
-        <Badge variant={STATUS_BADGE_VARIANT[row.status] || 'neutral'} dot>
-          {getStatusLabel(row.status)}
-        </Badge>
-      ),
-    },
-    {
-      key: 'total_amount',
-      header: 'Total',
-      align: 'right',
-      render: (row) => formatCurrency(row.total_amount),
-    },
-  ];
-
-  const firstName = user?.first_name || getUserDisplayName(user).split(' ')[0];
 
   return (
-    <div className="tc-overview">
-      <div className="tc-overview__top">
-        <PageHeader
-          title={`${getGreeting()}, ${firstName}`}
-          subtitle={formatCurrentDate()}
+    <div className="tc-overview-v2">
+      {/* Hero Welcome Banner */}
+      <section className="tc-hero" aria-label="Welcome banner">
+        <img
+          src={theme === 'dark' ? heroDark : heroLight}
+          alt=""
+          className="tc-hero__img"
+          aria-hidden="true"
         />
+        <div className="tc-hero__overlay" aria-hidden="true" />
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <div className="tc-overview__search">
-            <Input
-              id="dashboard-search"
-              icon={Search}
-              placeholder="Filter overview bookings..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search dashboard"
-              trailing={
-                searchQuery ? (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                  >
-                    <X size={14} />
-                  </Button>
-                ) : null
-              }
-            />
-          </div>
-          <Button variant="primary" onClick={() => navigate('/bookings/new')}>
-            <Plus size={16} />
-            <span>Create Booking</span>
-          </Button>
+        <div className="tc-hero__content">
+          <div className="tc-hero__eyebrow">Welcome back,</div>
+          <h1 className="tc-hero__title">{firstName}!</h1>
+          <p className="tc-hero__subtitle">
+            {organization?.name
+              ? `${organization.name} operations are ready for today.`
+              : 'Your travel agency is on the right track.'}
+          </p>
+          <div className="tc-hero__accent-bar" aria-hidden="true" />
         </div>
-      </div>
 
-      {/* Summary Cards */}
-      <section className="tc-summary-grid" aria-label="Booking statistics">
-        {summaryCards.map((card) => {
+        <div className="tc-hero__date-pill">
+          <Calendar size={14} />
+          <span>{formatHeroDate()}</span>
+        </div>
+      </section>
+
+      {/* 4 Stat Cards */}
+      <section className="tc-kpi-grid" aria-label="Agency summary metrics">
+        {statCards.map((card) => {
           const Icon = card.icon;
           return (
-            <Link key={card.id} to={card.to}>
-              <Card interactive className="tc-summary-card">
-                <div className="tc-summary-card__head">
-                  <span className="tc-summary-card__label">{card.label}</span>
-                  <span
-                    className={`tc-summary-card__icon tc-summary-card__icon--${card.accent}`}
-                    aria-hidden="true"
-                  >
-                    <Icon size={16} strokeWidth={1.85} />
-                  </span>
+            <div key={card.id} className="tc-kpi-card">
+              <div className="tc-kpi-card__left">
+                <span className={`tc-kpi-card__icon tc-kpi-card__icon--${card.tone}`} aria-hidden="true">
+                  <Icon size={20} strokeWidth={1.85} />
+                </span>
+                <div>
+                  <div className="tc-kpi-card__label">{card.label}</div>
+                  <div className="tc-kpi-card__value">{loading ? '—' : card.value}</div>
+                  <div className="tc-kpi-card__sub">{card.sub}</div>
                 </div>
-                <div className="tc-summary-card__value">
-                  {loading ? '—' : card.value}
-                </div>
-                <div className="tc-summary-card__trend">{card.trend}</div>
-              </Card>
-            </Link>
+              </div>
+
+              {card.linkLabel && (
+                <Link to={card.to} className="tc-kpi-card__link">
+                  <span>{card.linkLabel}</span>
+                  <ArrowRight size={13} />
+                </Link>
+              )}
+            </div>
           );
         })}
       </section>
 
       {error ? (
-        <Card>
-          <CardBody>
-            <EmptyState
-              icon={Briefcase}
-              title="Unable to load booking activity"
-              description={error}
-            />
-          </CardBody>
-        </Card>
+        <div className="tc-ops-card">
+          <EmptyState
+            icon={Briefcase}
+            title="Could not load dashboard activity"
+            description={error}
+          />
+        </div>
       ) : loading ? (
-        <Card>
-          <CardBody>
-            <LoadingState rows={4} label="Loading booking overview..." />
-          </CardBody>
-        </Card>
+        <div className="tc-ops-card">
+          <LoadingState rows={4} label="Loading operational overview..." />
+        </div>
       ) : (
-        <>
-          {/* Today's Schedule & Upcoming Check-ins */}
-          <div className="tc-overview__split">
-            <Card>
-              <CardHeader
-                title="Today's Schedule"
-                subtitle="Bookings with trip start, check-in, or check-out today"
-                action={
-                  <Badge variant="neutral">{stats?.today ?? 0} today</Badge>
-                }
-              />
-              <CardBody>
-                {todaysBookings.length === 0 ? (
-                  <EmptyState
-                    icon={CalendarCheck}
-                    title="No events scheduled for today"
-                    description="Bookings with today's trip start, check-in, or check-out will appear here."
-                  />
-                ) : (
-                  <div className="tc-list">
-                    {todaysBookings.map((item) => (
-                      <Link
-                        key={item.id}
-                        to={`/bookings/${item.id}`}
-                        className="tc-list-row"
-                      >
-                        <div className="tc-list-row__main">
-                          <span className="tc-list-row__title">
-                            {item.customer_name} · {item.booking_reference}
-                          </span>
-                          <span className="tc-list-row__meta">
-                            {item.destination || item.hotel_name || getCategoryLabel(item.category)}
-                          </span>
-                        </div>
-                        <div className="tc-list-row__side">
-                          <Badge variant={STATUS_BADGE_VARIANT[item.status] || 'neutral'}>
-                            {getStatusLabel(item.status)}
-                          </Badge>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </CardBody>
-            </Card>
+        <section className="tc-ops-grid" aria-label="Operational panels">
+          {/* 1. Upcoming Check-ins */}
+          <div className="tc-ops-card">
+            <div className="tc-ops-card__head">
+              <h2 className="tc-ops-card__title">
+                <CalendarCheck size={16} className="tc-ops-card__title-icon" />
+                <span>Upcoming Check-ins</span>
+              </h2>
+              <Link to="/bookings?view=upcoming" className="tc-ops-card__more">
+                <span>View All</span>
+                <ArrowRight size={13} />
+              </Link>
+            </div>
 
-            <Card>
-              <CardHeader
-                title="Upcoming Check-ins"
-                subtitle="Next hotel arrivals across the agency"
-                action={
-                  <Badge variant="teal">{upcomingCheckins.length} upcoming</Badge>
-                }
+            {upcomingCheckins.length === 0 ? (
+              <EmptyState
+                icon={Building}
+                title="No upcoming check-ins"
+                description="Future hotel check-ins will appear here."
               />
-              <CardBody>
-                {upcomingCheckins.length === 0 ? (
-                  <EmptyState
-                    icon={PlaneTakeoff}
-                    title="No upcoming hotel check-ins"
-                    description="Hotel and combined bookings with future check-in dates will appear here."
-                  />
-                ) : (
-                  <div className="tc-list">
-                    {upcomingCheckins.map((item) => (
-                      <Link
-                        key={item.id}
-                        to={`/bookings/${item.id}`}
-                        className="tc-list-row"
-                      >
-                        <div className="tc-list-row__main">
-                          <span className="tc-list-row__title">{item.customer_name}</span>
-                          <span className="tc-list-row__meta">
-                            {item.hotel_name || 'Hotel'} · {item.hotel_location || item.destination || '—'}
-                          </span>
+            ) : (
+              <div className="tc-ops-list">
+                {upcomingCheckins.map((item) => (
+                  <Link key={item.id} to={`/bookings/${item.id}`} className="tc-ops-item">
+                    <div className="tc-ops-item__left">
+                      <span className="tc-ops-thumb" aria-hidden="true">
+                        <Building size={17} />
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="tc-ops-item__title">{item.hotelName}</div>
+                        <div className="tc-ops-item__meta">
+                          {formatShortDate(item.checkInDate)}
+                          {item.nights ? ` · ${item.nights} ${item.nights === 1 ? 'Night' : 'Nights'}` : ''}
                         </div>
-                        <div className="tc-list-row__side">
-                          <span className="tc-list-row__time">
-                            {formatShortDate(item.check_in_date)}
-                          </span>
-                          <Badge variant={STATUS_BADGE_VARIANT[item.status] || 'neutral'}>
-                            {getStatusLabel(item.status)}
-                          </Badge>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </CardBody>
-            </Card>
+                      </div>
+                    </div>
+                    {item.badge && (
+                      <Badge variant={item.badge.variant}>{item.badge.label}</Badge>
+                    )}
+                  </Link>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Recent Bookings */}
-          <Card>
-            <CardHeader
-              title="Recent Bookings"
-              subtitle="Latest bookings recorded in your organization"
-              action={
-                <Button variant="ghost" size="sm" onClick={() => navigate('/bookings')}>
-                  View all
-                </Button>
-              }
-            />
-            <CardBody compact>
-              <Table
-                columns={bookingColumns}
-                data={recentBookings}
-                emptyState={
-                  <EmptyState
-                    icon={Briefcase}
-                    title="No bookings yet"
-                    description="Create your first customer booking to see live operational data here."
-                    action={
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => navigate('/bookings/new')}
-                      >
-                        <Plus size={14} />
-                        <span>Create Booking</span>
-                      </Button>
-                    }
-                  />
-                }
+          {/* 2. Today's Schedule */}
+          <div className="tc-ops-card">
+            <div className="tc-ops-card__head">
+              <h2 className="tc-ops-card__title">
+                <Clock size={16} className="tc-ops-card__title-icon" />
+                <span>Today&apos;s Schedule</span>
+              </h2>
+              <Link to="/calendar" className="tc-ops-card__more">
+                <span>View Calendar</span>
+                <ArrowRight size={13} />
+              </Link>
+            </div>
+
+            {todaysScheduleItems.length === 0 ? (
+              <EmptyState
+                icon={Clock}
+                title="Clear schedule today"
+                description="Bookings or due reminders for today will appear here."
               />
-            </CardBody>
-          </Card>
-        </>
+            ) : (
+              <div className="tc-timeline-v2">
+                {todaysScheduleItems.map((item) => (
+                  <Link
+                    key={item.id}
+                    to={`/bookings/${item.bookingId}`}
+                    className="tc-timeline-v2__item"
+                  >
+                    <span className="tc-timeline-v2__dot" aria-hidden="true" />
+                    <span className="tc-timeline-v2__time">{item.time}</span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="tc-timeline-v2__title">{item.title}</div>
+                      <div className="tc-timeline-v2__sub">{item.subtitle}</div>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Recent Bookings */}
+          <div className="tc-ops-card">
+            <div className="tc-ops-card__head">
+              <h2 className="tc-ops-card__title">
+                <Briefcase size={16} className="tc-ops-card__title-icon" />
+                <span>Recent Bookings</span>
+              </h2>
+              <Link to="/bookings" className="tc-ops-card__more">
+                <span>View All</span>
+                <ArrowRight size={13} />
+              </Link>
+            </div>
+
+            {recentBookings.length === 0 ? (
+              <EmptyState
+                icon={Briefcase}
+                title="No bookings yet"
+                description="Create your first booking to see recent activity."
+              />
+            ) : (
+              <div className="tc-ops-list">
+                {recentBookings.map((bk) => (
+                  <Link key={bk.id} to={`/bookings/${bk.id}`} className="tc-ops-item">
+                    <div className="tc-ops-item__left">
+                      <span className="tc-ops-thumb tc-ops-thumb--circle" aria-hidden="true">
+                        <Plane size={16} />
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="tc-ops-item__title">{bk.customer_name}</div>
+                        <div className="tc-ops-item__meta">
+                          {formatShortDate(bk.trip_start_date || bk.check_in_date)} ·{' '}
+                          {bk.destination || bk.hotel_name || bk.booking_reference}
+                        </div>
+                      </div>
+                    </div>
+                    <Badge variant={STATUS_BADGE_VARIANT[bk.status] || 'neutral'}>
+                      {getStatusLabel(bk.status)}
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Quick Actions */}
+          <aside className="tc-quick-card" aria-label="Quick actions">
+            <h2 className="tc-quick-card__title">
+              <Zap size={16} className="tc-quick-card__title-icon" />
+              <span>Quick Actions</span>
+            </h2>
+
+            <div className="tc-quick-list">
+              <button
+                type="button"
+                className="tc-quick-btn"
+                onClick={() => navigate('/bookings/new')}
+              >
+                <Plus size={16} />
+                <span>New Booking</span>
+              </button>
+              <button
+                type="button"
+                className="tc-quick-btn"
+                onClick={() => navigate('/calendar')}
+              >
+                <Calendar size={16} />
+                <span>Open Calendar</span>
+              </button>
+              <button
+                type="button"
+                className="tc-quick-btn"
+                onClick={() => navigate('/reminders')}
+              >
+                <Bell size={16} />
+                <span>View Reminders</span>
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="tc-quick-btn"
+                  onClick={() => navigate('/employees')}
+                >
+                  <Users size={16} />
+                  <span>Manage Employees</span>
+                </button>
+              )}
+            </div>
+          </aside>
+        </section>
       )}
     </div>
   );

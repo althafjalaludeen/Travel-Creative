@@ -1,8 +1,8 @@
 import { NavLink } from 'react-router-dom';
 import {
-  Compass,
   PanelLeftClose,
   PanelLeftOpen,
+  Plane,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/useAuth';
@@ -15,8 +15,9 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
+  dueCount = 0,
 }) {
-  const { user, organization } = useAuth();
+  const { user } = useAuth();
   const displayName = getUserDisplayName(user);
   const initials = getUserInitials(user);
   const roleLabel = getRoleLabel(user?.role);
@@ -24,6 +25,7 @@ export function Sidebar({
   const visibleNavItems = NAV_ITEMS.filter(
     (item) => !item.roles || !user?.role || item.roles.includes(user.role)
   );
+
   const sidebarClasses = [
     'tc-sidebar',
     collapsed ? 'tc-sidebar--collapsed' : '',
@@ -44,11 +46,16 @@ export function Sidebar({
 
       <aside className={sidebarClasses} aria-label="Main navigation">
         <div className="tc-sidebar__top">
-          <div className="tc-brand">
-            <span className="tc-brand__logo" aria-hidden="true">
-              <Compass size={17} strokeWidth={2} />
+          <div className="tc-brand-v2">
+            <span className="tc-brand-v2__icon" aria-hidden="true">
+              <Plane size={22} strokeWidth={1.9} />
             </span>
-            {!collapsed && <span className="tc-brand__name">TravelCreative</span>}
+            {!collapsed && (
+              <>
+                <span className="tc-brand-v2__name">TravelCreative</span>
+                <span className="tc-brand-v2__tagline">Plan · Book · Explore</span>
+              </>
+            )}
           </div>
 
           {!collapsed && (
@@ -59,7 +66,7 @@ export function Sidebar({
               aria-label="Collapse sidebar"
               title="Collapse sidebar"
             >
-              <PanelLeftClose size={16} />
+              <PanelLeftClose size={15} />
             </button>
           )}
 
@@ -74,12 +81,6 @@ export function Sidebar({
         </div>
 
         <nav className="tc-sidebar__nav">
-          {!collapsed && (
-            <div className="tc-nav-section-label">
-              {organization?.name || 'Workspace'}
-            </div>
-          )}
-
           {collapsed && (
             <button
               type="button"
@@ -92,7 +93,7 @@ export function Sidebar({
             </button>
           )}
 
-          {visibleNavItems.map(({ to, label, icon: Icon, end }) => (
+          {visibleNavItems.map(({ to, label, icon: Icon, end, showDueBadge }) => (
             <NavLink
               key={to}
               to={to}
@@ -105,8 +106,15 @@ export function Sidebar({
                   .join(' ')
               }
             >
-              <Icon size={18} strokeWidth={1.75} className="tc-nav-item__icon" />
-              {!collapsed && <span>{label}</span>}
+              <span className="tc-nav-item__left">
+                <Icon size={18} strokeWidth={1.75} className="tc-nav-item__icon" />
+                {!collapsed && <span>{label}</span>}
+              </span>
+              {!collapsed && showDueBadge && dueCount > 0 && (
+                <span className="tc-nav-badge" aria-label={`${dueCount} due reminders`}>
+                  {dueCount > 99 ? '99+' : dueCount}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>

@@ -139,3 +139,72 @@ Authorization: Bearer {{accessToken}}
 ### 16. Booking Dashboard Stats
 GET {{baseUrl}}/api/bookings/stats/
 Authorization: Bearer {{accessToken}}
+
+### 17. List & Create Shared Destinations
+GET {{baseUrl}}/api/destinations/?is_active=true
+Authorization: Bearer {{accessToken}}
+
+### 18. Update Shared Destination
+PATCH {{baseUrl}}/api/destinations/1/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "notes": "Peak season Oct-Mar"
+}
+
+### 19. List & Create Shared Hotels
+POST {{baseUrl}}/api/hotels/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "name": "Taj Fort Aguada Resort",
+  "destination_name": "Goa",
+  "address": "Sinquerim Beach, Candolim, Goa",
+  "contact_number": "+91 832 664 5858",
+  "available_room_types": "Superior Garden View, Deluxe Sea View, Luxury Villa"
+}
+
+### 20. Create Multi-Stop Booking
+POST {{baseUrl}}/api/bookings/
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "category": "COMBINED",
+  "status": "CONFIRMED",
+  "customer_name": "Rohan Kapoor",
+  "customer_phone": "+91 98111 22334",
+  "number_of_travellers": 2,
+  "total_amount": "85000.00",
+  "advance_amount": "25000.00",
+  "stops": [
+    {
+      "order": 1,
+      "destination_name": "Delhi",
+      "arrival_date": "2027-02-10",
+      "departure_date": "2027-02-12",
+      "hotel_name": "The Imperial New Delhi",
+      "hotel_location": "Janpath, New Delhi",
+      "check_in_date": "2027-02-10",
+      "check_out_date": "2027-02-12",
+      "number_of_rooms": 1,
+      "room_type": "Heritage Room",
+      "save_hotel_to_directory": true,
+      "save_destination_to_directory": true
+    },
+    {
+      "order": 2,
+      "destination_name": "Jaipur",
+      "arrival_date": "2027-02-13",
+      "departure_date": "2027-02-16",
+      "hotel_name": "Rambagh Palace",
+      "hotel_location": "Bhawani Singh Road, Jaipur",
+      "check_in_date": "2027-02-13",
+      "check_out_date": "2027-02-16",
+      "number_of_rooms": 1,
+      "room_type": "Palace Room"
+    }
+  ]
+}

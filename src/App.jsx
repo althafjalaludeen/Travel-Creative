@@ -9,6 +9,7 @@ import { OverviewPage } from './pages/OverviewPage';
 import { BookingsPage } from './pages/BookingsPage';
 import { BookingFormPage } from './pages/BookingFormPage';
 import { BookingDetailsPage } from './pages/BookingDetailsPage';
+import { DirectoryPage } from './pages/DirectoryPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { RemindersPage } from './pages/RemindersPage';
 import { EmployeesPage } from './pages/EmployeesPage';
@@ -32,6 +33,7 @@ export function App() {
                 <Route path="/bookings/new" element={<BookingFormPage />} />
                 <Route path="/bookings/:id" element={<BookingDetailsPage />} />
                 <Route path="/bookings/:id/edit" element={<BookingFormPage />} />
+                <Route path="/directory" element={<DirectoryPage />} />
                 <Route path="/calendar" element={<CalendarPage />} />
                 <Route path="/reminders" element={<RemindersPage />} />
                 <Route path="/employees" element={<EmployeesPage />} />
