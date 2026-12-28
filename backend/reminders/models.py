@@ -1,4 +1,5 @@
 from datetime import time
+import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
@@ -105,6 +106,12 @@ class Reminder(models.Model):
         on_delete=models.CASCADE,
         related_name='reminders',
     )
+    sync_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+    version = models.PositiveIntegerField(default=1)
     booking = models.ForeignKey(
         'bookings.Booking',
         on_delete=models.CASCADE,
@@ -169,7 +176,11 @@ class Reminder(models.Model):
                 fields=['organization', 'dedupe_key'],
                 condition=~Q(status='CANCELLED'),
                 name='uniq_active_reminder_org_dedupe',
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(version__gte=1),
+                name='chk_reminder_version_pos',
+            ),
         ]
 
     def __str__(self):
@@ -186,6 +197,7 @@ class NotificationDelivery(models.Model):
 
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
+        PROCESSING = 'PROCESSING', 'Processing'
         SENT = 'SENT', 'Sent'
         FAILED = 'FAILED', 'Failed'
 
@@ -208,6 +220,8 @@ class NotificationDelivery(models.Model):
     group_key = models.CharField(max_length=128, db_index=True)
     attempts = models.PositiveIntegerField(default=0)
     next_retry_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    claim_token = models.UUIDField(null=True, blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
     error_message = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -218,7 +232,17 @@ class NotificationDelivery(models.Model):
             models.UniqueConstraint(
                 fields=['reminder', 'recipient', 'channel'],
                 name='uniq_delivery_reminder_recipient_channel',
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(status='PROCESSING', claimed_at__isnull=False, claim_token__isnull=False)
+                    | (~Q(status='PROCESSING') & Q(claimed_at__isnull=True, claim_token__isnull=True))
+                ),
+                name='chk_delivery_processing_claim',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['status', 'next_retry_at'], name='rem_deliv_status_retry_idx'),
         ]
 
 

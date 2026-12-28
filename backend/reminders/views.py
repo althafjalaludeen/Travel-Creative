@@ -6,12 +6,22 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdminRole
 from bookings.models import Booking
 from bookings.permissions import IsActiveOrganizationMember
+from sync.models import SyncChange
+from sync.services import (
+    IdempotencyConflictError,
+    IdempotencyPermissionError,
+    SyncConflictError,
+    acquire_org_sync_lock,
+    compute_request_hash,
+    execute_idempotent_mutation,
+)
 from .models import (
     BookingReminderRule,
     PushSubscription,
@@ -26,7 +36,13 @@ from .serializers import (
     SnoozeSerializer,
     UserNotificationPreferenceSerializer,
 )
-from .services import get_or_create_org_settings, sync_booking_reminders
+from .services import (
+    acknowledge_reminder,
+    dismiss_reminder,
+    get_or_create_org_settings,
+    snooze_reminder,
+    sync_booking_reminders,
+)
 
 KOLKATA_TZ = ZoneInfo('Asia/Kolkata')
 
@@ -39,7 +55,10 @@ class ReminderListView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = (
-            Reminder.objects.filter(organization=self.request.user.organization)
+            Reminder.objects.filter(
+                organization=self.request.user.organization,
+                booking__deleted_at__isnull=True,
+            )
             .select_related('booking', 'stop')
             .prefetch_related('deliveries', 'deliveries__recipient')
         )
@@ -88,7 +107,10 @@ class DueReminderCardsView(APIView):
     def get(self, request):
         now = timezone.now()
         qs = (
-            Reminder.objects.filter(organization=request.user.organization)
+            Reminder.objects.filter(
+                organization=request.user.organization,
+                booking__deleted_at__isnull=True,
+            )
             .exclude(booking__status__in=['CANCELLED', 'COMPLETED'])
             .filter(
                 Q(status__in=[Reminder.Status.DUE, Reminder.Status.SENT])
@@ -133,53 +155,117 @@ class DueReminderCardsView(APIView):
         )
 
 
+def _handle_idempotent_or_direct(
+    request,
+    route_key,
+    entity_type,
+    entity_sync_id,
+    expected_version,
+    fn,
+):
+    idempotency_key = request.headers.get('Idempotency-Key')
+    if idempotency_key:
+        req_hash = compute_request_hash(
+            method=request.method,
+            route_key=route_key,
+            entity_type=entity_type,
+            entity_sync_id=entity_sync_id,
+            expected_version=expected_version,
+            body=request.data,
+        )
+        try:
+            http_status, payload, _ = execute_idempotent_mutation(
+                organization=request.user.organization,
+                user=request.user,
+                client_mutation_id=idempotency_key,
+                entity_type=entity_type,
+                entity_sync_id=entity_sync_id,
+                request_hash=req_hash,
+                fn=lambda org, sync_state: fn(),
+            )
+            return Response(payload, status=http_status)
+        except IdempotencyConflictError as exc:
+            return Response({'code': 'IDEMPOTENCY_CONFLICT', 'detail': exc.detail}, status=status.HTTP_409_CONFLICT)
+        except IdempotencyPermissionError as exc:
+            return Response({'code': 'IDEMPOTENCY_FORBIDDEN', 'detail': exc.detail}, status=status.HTTP_403_FORBIDDEN)
+        except SyncConflictError as exc:
+            return Response(exc.to_dict(), status=status.HTTP_409_CONFLICT)
+
+    try:
+        http_status, payload, _ = fn()
+        return Response(payload, status=http_status)
+    except SyncConflictError as exc:
+        return Response(exc.to_dict(), status=status.HTTP_409_CONFLICT)
+
+
 class ReminderAcknowledgeView(APIView):
     permission_classes = [IsActiveOrganizationMember]
 
     def post(self, request, pk):
-        reminder = get_object_or_404(
-            Reminder,
-            pk=pk,
-            organization=request.user.organization,
+        raw_ver = request.data.get('expected_version') if isinstance(request.data, dict) else None
+        expected_version = int(raw_ver) if raw_ver is not None else None
+
+        def _do():
+            reminder = acknowledge_reminder(request.user, pk, expected_version=expected_version)
+            return status.HTTP_200_OK, ReminderSerializer(reminder).data, reminder.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'reminders:acknowledge:{pk}',
+            entity_type=SyncChange.EntityType.REMINDER,
+            entity_sync_id=None,
+            expected_version=expected_version,
+            fn=_do,
         )
-        reminder.status = Reminder.Status.ACKNOWLEDGED
-        reminder.acknowledged_at = timezone.now()
-        reminder.acknowledged_by = request.user
-        reminder.save(update_fields=['status', 'acknowledged_at', 'acknowledged_by', 'updated_at'])
-        return Response(ReminderSerializer(reminder).data, status=status.HTTP_200_OK)
 
 
 class ReminderDismissView(APIView):
     permission_classes = [IsActiveOrganizationMember]
 
     def post(self, request, pk):
-        reminder = get_object_or_404(
-            Reminder,
-            pk=pk,
-            organization=request.user.organization,
+        raw_ver = request.data.get('expected_version') if isinstance(request.data, dict) else None
+        expected_version = int(raw_ver) if raw_ver is not None else None
+
+        def _do():
+            reminder = dismiss_reminder(request.user, pk, expected_version=expected_version)
+            return status.HTTP_200_OK, ReminderSerializer(reminder).data, reminder.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'reminders:dismiss:{pk}',
+            entity_type=SyncChange.EntityType.REMINDER,
+            entity_sync_id=None,
+            expected_version=expected_version,
+            fn=_do,
         )
-        reminder.status = Reminder.Status.DISMISSED
-        reminder.dismissed_at = timezone.now()
-        reminder.dismissed_by = request.user
-        reminder.save(update_fields=['status', 'dismissed_at', 'dismissed_by', 'updated_at'])
-        return Response(ReminderSerializer(reminder).data, status=status.HTTP_200_OK)
 
 
 class ReminderSnoozeView(APIView):
     permission_classes = [IsActiveOrganizationMember]
 
     def post(self, request, pk):
-        reminder = get_object_or_404(
-            Reminder,
-            pk=pk,
-            organization=request.user.organization,
-        )
         serializer = SnoozeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        reminder.status = Reminder.Status.SNOOZED
-        reminder.snoozed_until = serializer.get_snoozed_until()
-        reminder.save(update_fields=['status', 'snoozed_until', 'updated_at'])
-        return Response(ReminderSerializer(reminder).data, status=status.HTTP_200_OK)
+        raw_ver = request.data.get('expected_version') if isinstance(request.data, dict) else None
+        expected_version = int(raw_ver) if raw_ver is not None else None
+
+        def _do():
+            reminder = snooze_reminder(
+                request.user,
+                pk,
+                serializer.get_snoozed_until(),
+                expected_version=expected_version,
+            )
+            return status.HTTP_200_OK, ReminderSerializer(reminder).data, reminder.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'reminders:snooze:{pk}',
+            entity_type=SyncChange.EntityType.REMINDER,
+            entity_sync_id=None,
+            expected_version=expected_version,
+            fn=_do,
+        )
 
 
 class BookingReminderRulesView(APIView):
@@ -192,17 +278,12 @@ class BookingReminderRulesView(APIView):
             Booking,
             pk=booking_id,
             organization=request.user.organization,
+            deleted_at__isnull=True,
         )
         rules = BookingReminderRule.objects.filter(booking=booking).select_related('stop')
         return Response(BookingReminderRuleSerializer(rules, many=True).data)
 
-    @transaction.atomic
     def put(self, request, booking_id):
-        booking = get_object_or_404(
-            Booking,
-            pk=booking_id,
-            organization=request.user.organization,
-        )
         if not isinstance(request.data, list):
             return Response(
                 {'detail': 'Expected a list of reminder rules.'},
@@ -212,48 +293,64 @@ class BookingReminderRulesView(APIView):
         serializer = BookingReminderRuleSerializer(data=request.data, many=True)
         serializer.is_valid(raise_exception=True)
 
-        valid_stop_ids = set(booking.stops.values_list('id', flat=True))
-        kept_ids = set()
-
-        for item in serializer.validated_data:
-            rule_id = item.get('id')
-            stop = item.get('stop')
-            if stop and stop.id not in valid_stop_ids:
-                return Response(
-                    {'detail': 'Stop does not belong to this booking.'},
-                    status=status.HTTP_400_BAD_REQUEST,
+        def _do():
+            with transaction.atomic():
+                _, sync_state = acquire_org_sync_lock(request.user.organization)
+                booking = get_object_or_404(
+                    Booking.objects.select_for_update(),
+                    pk=booking_id,
+                    organization=request.user.organization,
+                    deleted_at__isnull=True,
                 )
 
-            defaults = {
-                'stop': stop,
-                'event_type': item['event_type'],
-                'rule_type': item['rule_type'],
-                'offset_value': item['offset_value'],
-                'delivery_time': item.get('delivery_time'),
-                'is_enabled': item.get('is_enabled', True),
-                'is_explicit_override': True,
-            }
+                valid_stop_ids = set(booking.stops.values_list('id', flat=True))
+                kept_ids = set()
 
-            if rule_id:
-                rule_obj = BookingReminderRule.objects.filter(
-                    pk=rule_id,
-                    booking=booking,
-                ).first()
-                if rule_obj:
-                    for k, v in defaults.items():
-                        setattr(rule_obj, k, v)
-                    rule_obj.save()
-                    kept_ids.add(rule_obj.id)
-                    continue
+                for item in serializer.validated_data:
+                    rule_id = item.get('id')
+                    stop = item.get('stop')
+                    if stop and stop.id not in valid_stop_ids:
+                        raise ValidationError({'detail': 'Stop does not belong to this booking.'})
 
-            created = BookingReminderRule.objects.create(booking=booking, **defaults)
-            kept_ids.add(created.id)
+                    defaults = {
+                        'stop': stop,
+                        'event_type': item['event_type'],
+                        'rule_type': item['rule_type'],
+                        'offset_value': item['offset_value'],
+                        'delivery_time': item.get('delivery_time'),
+                        'is_enabled': item.get('is_enabled', True),
+                        'is_explicit_override': True,
+                    }
 
-        BookingReminderRule.objects.filter(booking=booking).exclude(id__in=kept_ids).delete()
-        sync_booking_reminders(booking)
+                    if rule_id:
+                        rule_obj = BookingReminderRule.objects.filter(
+                            pk=rule_id,
+                            booking=booking,
+                        ).first()
+                        if rule_obj:
+                            for k, v in defaults.items():
+                                setattr(rule_obj, k, v)
+                            rule_obj.save()
+                            kept_ids.add(rule_obj.id)
+                            continue
 
-        updated_rules = BookingReminderRule.objects.filter(booking=booking).select_related('stop')
-        return Response(BookingReminderRuleSerializer(updated_rules, many=True).data)
+                    created = BookingReminderRule.objects.create(booking=booking, **defaults)
+                    kept_ids.add(created.id)
+
+                BookingReminderRule.objects.filter(booking=booking).exclude(id__in=kept_ids).delete()
+                sync_booking_reminders(booking, sync_state=sync_state)
+
+                updated_rules = BookingReminderRule.objects.filter(booking=booking).select_related('stop')
+                return status.HTTP_200_OK, BookingReminderRuleSerializer(updated_rules, many=True).data, booking.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'reminders:booking_rules:{booking_id}',
+            entity_type=SyncChange.EntityType.BOOKING,
+            entity_sync_id=None,
+            expected_version=None,
+            fn=_do,
+        )
 
 
 class OrganizationReminderSettingsView(APIView):

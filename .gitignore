@@ -1,3 +1,9 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!.env.development.example
+
 # Logs
 logs
 *.log
@@ -7,16 +13,20 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+coverage/
+.vite/
 *.local
 
-# Editor directories and files
+# Editor and operating system
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
@@ -25,8 +35,33 @@ dist-ssr
 
 # Python / Django backend
 backend/.venv/
+.venv/
+venv/
+env/
 backend/.env
 backend/media/
 __pycache__/
 *.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+
+# Databases and backups
 *.sqlite3
+*.db
+*.dump
+*.backup
+*.sql
+*.bak
+
+# Temporary files
+*.tmp
+*.temp
+
+# Local deployment and credential files
+*.pem
+*.key
+service-account*.json
+credentials*.json

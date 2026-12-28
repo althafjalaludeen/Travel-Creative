@@ -8,15 +8,86 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from sync.models import SyncChange
+from sync.services import (
+    IdempotencyConflictError,
+    IdempotencyPermissionError,
+    SyncConflictError,
+    compute_request_hash,
+    execute_idempotent_mutation,
+)
 from .models import Booking, Destination, Hotel
 from .permissions import IsActiveOrganizationMember, IsOrganizationAdminForDelete
 from .serializers import BookingSerializer, DestinationSerializer, HotelSerializer
+from .services import (
+    create_booking,
+    create_destination,
+    create_hotel,
+    replace_booking_stops,
+    soft_delete_booking,
+    soft_delete_destination,
+    soft_delete_hotel,
+    update_booking,
+    update_destination,
+    update_hotel,
+)
 
 KOLKATA_TZ = ZoneInfo('Asia/Kolkata')
 
 
 def get_kolkata_today():
     return timezone.now().astimezone(KOLKATA_TZ).date()
+
+
+def _parse_expected_version(request):
+    raw = request.data.get('expected_version') if isinstance(request.data, dict) else None
+    if raw is None or raw == '':
+        return None
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
+        return -1
+
+
+def _handle_idempotent_or_direct(
+    request,
+    route_key,
+    entity_type,
+    entity_sync_id,
+    expected_version,
+    fn,
+):
+    idempotency_key = request.headers.get('Idempotency-Key')
+    if idempotency_key:
+        req_hash = compute_request_hash(
+            method=request.method,
+            route_key=route_key,
+            entity_type=entity_type,
+            entity_sync_id=entity_sync_id,
+            expected_version=expected_version,
+            body=request.data,
+        )
+        try:
+            http_status, payload, _ = execute_idempotent_mutation(
+                organization=request.user.organization,
+                user=request.user,
+                client_mutation_id=idempotency_key,
+                entity_type=entity_type,
+                entity_sync_id=entity_sync_id,
+                request_hash=req_hash,
+                fn=lambda org, sync_state: fn(),
+            )
+            return Response(payload, status=http_status)
+        except IdempotencyConflictError as exc:
+            return Response({'code': 'IDEMPOTENCY_CONFLICT', 'detail': exc.detail}, status=status.HTTP_409_CONFLICT)
+        except IdempotencyPermissionError as exc:
+            return Response({'code': 'IDEMPOTENCY_FORBIDDEN', 'detail': exc.detail}, status=status.HTTP_403_FORBIDDEN)
+
+    try:
+        http_status, payload, _ = fn()
+        return Response(payload if http_status != 204 else None, status=http_status)
+    except SyncConflictError as exc:
+        return Response(exc.to_dict(), status=status.HTTP_409_CONFLICT)
 
 
 def apply_date_view_filter(queryset, view_name, today):
@@ -105,7 +176,10 @@ class BookingListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         queryset = (
-            Booking.objects.filter(organization=self.request.user.organization)
+            Booking.objects.filter(
+                organization=self.request.user.organization,
+                deleted_at__isnull=True,
+            )
             .select_related('organization', 'created_by', 'updated_by')
             .prefetch_related('stops')
         )
@@ -171,29 +245,108 @@ class BookingListCreateView(generics.ListCreateAPIView):
 
         return queryset
 
-    def perform_create(self, serializer):
-        serializer.save(
-            organization=self.request.user.organization,
-            created_by=self.request.user,
-            updated_by=self.request.user,
+    def create(self, request, *args, **kwargs):
+        def _run():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            validated = dict(serializer.validated_data)
+            stops_data = validated.pop('stops', None)
+            booking = create_booking(
+                request.user,
+                validated,
+                stops_data=stops_data,
+                request=request,
+            )
+            out = self.get_serializer(booking).data
+            return status.HTTP_201_CREATED, out, booking.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key='bookings:create',
+            entity_type=SyncChange.EntityType.BOOKING,
+            entity_sync_id=request.data.get('sync_id') if isinstance(request.data, dict) else None,
+            expected_version=None,
+            fn=_run,
         )
 
 
 class BookingDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """Retrieve, update, or (admin-only) delete a booking in the user's organization."""
+    """Retrieve, update, or (admin-only) soft-delete a booking in the user's organization."""
 
     serializer_class = BookingSerializer
     permission_classes = [IsActiveOrganizationMember, IsOrganizationAdminForDelete]
 
     def get_queryset(self):
         return (
-            Booking.objects.filter(organization=self.request.user.organization)
+            Booking.objects.filter(
+                organization=self.request.user.organization,
+                deleted_at__isnull=True,
+            )
             .select_related('organization', 'created_by', 'updated_by')
             .prefetch_related('stops')
         )
 
-    def perform_update(self, serializer):
-        serializer.save(updated_by=self.request.user)
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        expected_version = _parse_expected_version(request)
+        replace_stops = request.data.get('replace_stops') if isinstance(request.data, dict) else None
+
+        def _run():
+            serializer = self.get_serializer(instance, data=request.data, partial=partial)
+            serializer.is_valid(raise_exception=True)
+            validated = dict(serializer.validated_data)
+            stops_data = validated.pop('stops', None)
+
+            if replace_stops is True or (stops_data is not None and replace_stops is not False):
+                booking = replace_booking_stops(
+                    request.user,
+                    instance.id,
+                    stops_data if stops_data is not None else [],
+                    expected_version=expected_version,
+                    data=validated,
+                    request=request,
+                )
+            else:
+                booking = update_booking(
+                    request.user,
+                    instance.id,
+                    validated,
+                    expected_version=expected_version,
+                    request=request,
+                )
+            out = self.get_serializer(booking).data
+            return status.HTTP_200_OK, out, booking.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'bookings:update:{instance.id}',
+            entity_type=SyncChange.EntityType.BOOKING,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        expected_version = _parse_expected_version(request)
+
+        def _run():
+            booking = soft_delete_booking(
+                request.user,
+                instance.id,
+                expected_version=expected_version,
+            )
+            return status.HTTP_204_NO_CONTENT, {'deleted': True, 'sync_id': str(booking.sync_id)}, booking.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'bookings:delete:{instance.id}',
+            entity_type=SyncChange.EntityType.BOOKING,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )
 
 
 class BookingStatsView(APIView):
@@ -204,7 +357,10 @@ class BookingStatsView(APIView):
     def get(self, request):
         today = get_kolkata_today()
         base_qs = (
-            Booking.objects.filter(organization=request.user.organization)
+            Booking.objects.filter(
+                organization=request.user.organization,
+                deleted_at__isnull=True,
+            )
             .select_related('organization', 'created_by', 'updated_by')
             .prefetch_related('stops')
         )
@@ -245,7 +401,10 @@ class DestinationListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsActiveOrganizationMember]
 
     def get_queryset(self):
-        qs = Destination.objects.filter(organization=self.request.user.organization)
+        qs = Destination.objects.filter(
+            organization=self.request.user.organization,
+            deleted_at__isnull=True,
+        )
         search = (self.request.query_params.get('search') or '').strip()
         if search:
             qs = qs.filter(
@@ -261,40 +420,81 @@ class DestinationListCreateView(generics.ListCreateAPIView):
                 qs = qs.filter(is_active=False)
         return qs
 
-    def perform_create(self, serializer):
-        serializer.save(
-            organization=self.request.user.organization,
-            created_by=self.request.user,
-            updated_by=self.request.user,
+    def create(self, request, *args, **kwargs):
+        def _run():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            dest = create_destination(request.user, serializer.validated_data, request=request)
+            return status.HTTP_201_CREATED, self.get_serializer(dest).data, dest.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key='destinations:create',
+            entity_type=SyncChange.EntityType.DESTINATION,
+            entity_sync_id=request.data.get('sync_id') if isinstance(request.data, dict) else None,
+            expected_version=None,
+            fn=_run,
         )
 
 
 class DestinationDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """Retrieve, update, or deactivate a shared destination."""
+    """Retrieve, update, or soft-delete a shared destination."""
 
     serializer_class = DestinationSerializer
     permission_classes = [IsActiveOrganizationMember]
     http_method_names = ['get', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
-        return Destination.objects.filter(organization=self.request.user.organization)
+        return Destination.objects.filter(
+            organization=self.request.user.organization,
+            deleted_at__isnull=True,
+        )
 
-    def perform_update(self, serializer):
-        serializer.save(updated_by=self.request.user)
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        expected_version = _parse_expected_version(request)
+
+        def _run():
+            serializer = self.get_serializer(instance, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            dest = update_destination(
+                request.user,
+                instance.id,
+                serializer.validated_data,
+                expected_version=expected_version,
+                request=request,
+            )
+            return status.HTTP_200_OK, self.get_serializer(dest).data, dest.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'destinations:update:{instance.id}',
+            entity_type=SyncChange.EntityType.DESTINATION,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        if instance.itinerary_stops.exists() or instance.hotels.exists():
-            return Response(
-                {
-                    'detail': (
-                        'This destination is referenced by existing bookings or hotels. '
-                        'Deactivate it (is_active=false) instead of deleting.'
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        expected_version = _parse_expected_version(request)
+
+        def _run():
+            dest = soft_delete_destination(
+                request.user,
+                instance.id,
+                expected_version=expected_version,
             )
-        return super().destroy(request, *args, **kwargs)
+            return status.HTTP_204_NO_CONTENT, {'deleted': True, 'sync_id': str(dest.sync_id)}, dest.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'destinations:delete:{instance.id}',
+            entity_type=SyncChange.EntityType.DESTINATION,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )
 
 
 class HotelListCreateView(generics.ListCreateAPIView):
@@ -304,7 +504,13 @@ class HotelListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsActiveOrganizationMember]
 
     def get_queryset(self):
-        qs = Hotel.objects.filter(organization=self.request.user.organization).select_related('destination')
+        qs = (
+            Hotel.objects.filter(
+                organization=self.request.user.organization,
+                deleted_at__isnull=True,
+            )
+            .select_related('destination')
+        )
         search = (self.request.query_params.get('search') or '').strip()
         if search:
             qs = qs.filter(
@@ -324,37 +530,81 @@ class HotelListCreateView(generics.ListCreateAPIView):
                 qs = qs.filter(is_active=False)
         return qs
 
-    def perform_create(self, serializer):
-        serializer.save(
-            organization=self.request.user.organization,
-            created_by=self.request.user,
-            updated_by=self.request.user,
+    def create(self, request, *args, **kwargs):
+        def _run():
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            hotel = create_hotel(request.user, serializer.validated_data, request=request)
+            return status.HTTP_201_CREATED, self.get_serializer(hotel).data, hotel.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key='hotels:create',
+            entity_type=SyncChange.EntityType.HOTEL,
+            entity_sync_id=request.data.get('sync_id') if isinstance(request.data, dict) else None,
+            expected_version=None,
+            fn=_run,
         )
 
 
 class HotelDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """Retrieve, update, or deactivate a shared hotel."""
+    """Retrieve, update, or soft-delete a shared hotel."""
 
     serializer_class = HotelSerializer
     permission_classes = [IsActiveOrganizationMember]
     http_method_names = ['get', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
-        return Hotel.objects.filter(organization=self.request.user.organization).select_related('destination')
+        return (
+            Hotel.objects.filter(
+                organization=self.request.user.organization,
+                deleted_at__isnull=True,
+            )
+            .select_related('destination')
+        )
 
-    def perform_update(self, serializer):
-        serializer.save(updated_by=self.request.user)
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        expected_version = _parse_expected_version(request)
+
+        def _run():
+            serializer = self.get_serializer(instance, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            hotel = update_hotel(
+                request.user,
+                instance.id,
+                serializer.validated_data,
+                expected_version=expected_version,
+                request=request,
+            )
+            return status.HTTP_200_OK, self.get_serializer(hotel).data, hotel.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'hotels:update:{instance.id}',
+            entity_type=SyncChange.EntityType.HOTEL,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        if instance.itinerary_stops.exists():
-            return Response(
-                {
-                    'detail': (
-                        'This hotel is referenced by existing bookings. '
-                        'Deactivate it (is_active=false) instead of deleting.'
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        expected_version = _parse_expected_version(request)
+
+        def _run():
+            hotel = soft_delete_hotel(
+                request.user,
+                instance.id,
+                expected_version=expected_version,
             )
-        return super().destroy(request, *args, **kwargs)
+            return status.HTTP_204_NO_CONTENT, {'deleted': True, 'sync_id': str(hotel.sync_id)}, hotel.sync_id
+
+        return _handle_idempotent_or_direct(
+            request=request,
+            route_key=f'hotels:delete:{instance.id}',
+            entity_type=SyncChange.EntityType.HOTEL,
+            entity_sync_id=instance.sync_id,
+            expected_version=expected_version,
+            fn=_run,
+        )

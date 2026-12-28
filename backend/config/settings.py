@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     'organizations',
     'bookings',
     'reminders',
+    'sync',
 ]
 
 MIDDLEWARE = [

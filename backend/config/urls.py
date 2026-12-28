@@ -11,6 +11,7 @@ urlpatterns = [
     path('api/bookings/', include('bookings.urls')),
     path('api/', include('bookings.directory_urls')),
     path('api/', include('reminders.urls')),
+    path('api/sync/', include('sync.urls')),
 ]
 
 if settings.DEBUG:

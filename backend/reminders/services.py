@@ -2,13 +2,21 @@ from datetime import datetime, time, timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
+from sync.models import SyncChange
+from sync.services import (
+    SyncConflictError,
+    acquire_org_sync_lock,
+    allocate_cursor_and_record_change,
+)
 from .models import (
     BookingReminderRule,
     OrganizationReminderSettings,
     Reminder,
 )
+from .serializers import ReminderSerializer
 
 DEFAULT_TZ = ZoneInfo('Asia/Kolkata')
 
@@ -68,7 +76,7 @@ def ensure_default_rules_for_booking(booking, org_settings):
             )
 
     tz = get_org_tz(org_settings)
-    for stop in booking.stops.all():
+    for stop in booking.stops.all().order_by('order', 'id'):
         has_hotel = bool((stop.hotel_name or '').strip() or stop.check_in_date or stop.check_out_date)
         if not has_hotel:
             continue
@@ -110,7 +118,6 @@ def ensure_default_rules_for_booking(booking, org_settings):
                     is_explicit_override=False,
                 )
 
-            # Optional 2-hour checkout reminder for qualifying short stays (never overrides explicit choice)
             short_rule = BookingReminderRule.objects.filter(
                 booking=booking,
                 stop=stop,
@@ -136,7 +143,6 @@ def ensure_default_rules_for_booking(booking, org_settings):
 
 
 def _compute_rule_datetimes(booking, rule, org_settings, tz):
-    """Return (event_datetime_utc, scheduled_for_utc) or (None, None) if not schedulable."""
     delivery_time = rule.delivery_time or org_settings.default_reminder_time
 
     if rule.event_type == BookingReminderRule.EventType.TRIP_START:
@@ -182,20 +188,43 @@ def _compute_rule_datetimes(booking, rule, org_settings, tz):
     return None, None
 
 
-@transaction.atomic
-def sync_booking_reminders(booking):
-    """Synchronize Reminder rows for a booking inside an atomic transaction."""
+def _emit_reminder_sync_change(sync_state, reminder):
+    if sync_state is None:
+        return
+    payload = ReminderSerializer(reminder).data
+    allocate_cursor_and_record_change(
+        sync_state=sync_state,
+        entity_type=SyncChange.EntityType.REMINDER,
+        entity_sync_id=reminder.sync_id,
+        operation=SyncChange.Operation.UPSERT,
+        version=reminder.version,
+        payload=payload,
+    )
+
+
+def sync_booking_reminders(booking, sync_state=None):
+    """
+    Synchronize Reminder rows for a booking.
+    Caller must already be inside transaction.atomic() and hold Organization -> OrganizationSyncState locks
+    when sync_state is passed.
+    """
     pending_statuses = [
         Reminder.Status.SCHEDULED,
         Reminder.Status.DUE,
         Reminder.Status.SNOOZED,
     ]
 
-    if booking.status in ('CANCELLED', 'COMPLETED'):
-        Reminder.objects.filter(
-            booking=booking,
-            status__in=pending_statuses,
-        ).update(status=Reminder.Status.CANCELLED)
+    if booking.deleted_at is not None or booking.status in ('CANCELLED', 'COMPLETED'):
+        to_cancel = list(
+            Reminder.objects.select_for_update()
+            .filter(booking=booking, status__in=pending_statuses)
+            .order_by('id')
+        )
+        for rem in to_cancel:
+            rem.status = Reminder.Status.CANCELLED
+            rem.version += 1
+            rem.save(update_fields=['status', 'version', 'updated_at'])
+            _emit_reminder_sync_change(sync_state, rem)
         return
 
     org_settings = get_or_create_org_settings(booking.organization)
@@ -204,10 +233,12 @@ def sync_booking_reminders(booking):
 
     now = timezone.now()
     active_rule_ids = set()
+    changed_reminders = []
 
     rules = (
         BookingReminderRule.objects.filter(booking=booking, is_enabled=True)
         .select_related('stop')
+        .order_by('id')
     )
 
     for rule in rules:
@@ -227,13 +258,21 @@ def sync_booking_reminders(booking):
         )
 
         if existing:
-            if existing.status in pending_statuses:
+            if existing.status in pending_statuses and (
+                existing.event_datetime != event_dt
+                or existing.scheduled_for != sched_dt
+                or existing.status != desired_status
+            ):
                 existing.event_datetime = event_dt
                 existing.scheduled_for = sched_dt
                 existing.status = desired_status
-                existing.save(update_fields=['event_datetime', 'scheduled_for', 'status', 'updated_at'])
+                existing.version += 1
+                existing.save(
+                    update_fields=['event_datetime', 'scheduled_for', 'status', 'version', 'updated_at']
+                )
+                changed_reminders.append(existing)
         else:
-            Reminder.objects.create(
+            created = Reminder.objects.create(
                 organization=booking.organization,
                 booking=booking,
                 stop=rule.stop,
@@ -245,9 +284,94 @@ def sync_booking_reminders(booking):
                 status=desired_status,
                 dedupe_key=dedupe_key,
             )
+            changed_reminders.append(created)
 
-    # Cancel any pending reminders whose rule was disabled or removed
-    Reminder.objects.filter(
-        booking=booking,
-        status__in=pending_statuses,
-    ).exclude(rule_id__in=active_rule_ids).update(status=Reminder.Status.CANCELLED)
+    orphaned = list(
+        Reminder.objects.select_for_update()
+        .filter(booking=booking, status__in=pending_statuses)
+        .exclude(rule_id__in=active_rule_ids)
+        .order_by('id')
+    )
+    for rem in orphaned:
+        rem.status = Reminder.Status.CANCELLED
+        rem.version += 1
+        rem.save(update_fields=['status', 'version', 'updated_at'])
+        changed_reminders.append(rem)
+
+    for rem in sorted(changed_reminders, key=lambda r: r.id):
+        _emit_reminder_sync_change(sync_state, rem)
+
+
+@transaction.atomic
+def _transition_reminder_status(user, reminder_id, target_status, snoozed_until=None, expected_version=None):
+    _, sync_state = acquire_org_sync_lock(user.organization)
+    reminder = get_object_or_404(
+        Reminder.objects.select_for_update(),
+        pk=reminder_id,
+        organization=user.organization,
+        booking__deleted_at__isnull=True,
+    )
+    if expected_version is not None and reminder.version != expected_version:
+        raise SyncConflictError(
+            detail='Reminder was modified by another device.',
+            entity_type=SyncChange.EntityType.REMINDER,
+            entity_sync_id=reminder.sync_id,
+            expected_version=expected_version,
+            server_version=reminder.version,
+            server_record=ReminderSerializer(reminder).data,
+        )
+
+    if target_status == Reminder.Status.ACKNOWLEDGED and reminder.status == Reminder.Status.ACKNOWLEDGED:
+        return reminder
+    if target_status == Reminder.Status.DISMISSED and reminder.status == Reminder.Status.DISMISSED:
+        return reminder
+    if (
+        target_status == Reminder.Status.SNOOZED
+        and reminder.status == Reminder.Status.SNOOZED
+        and reminder.snoozed_until == snoozed_until
+    ):
+        return reminder
+
+    now = timezone.now()
+    reminder.status = target_status
+    update_fields = ['status', 'updated_at']
+
+    if target_status == Reminder.Status.ACKNOWLEDGED:
+        reminder.acknowledged_at = now
+        reminder.acknowledged_by = user
+        update_fields.extend(['acknowledged_at', 'acknowledged_by'])
+    elif target_status == Reminder.Status.DISMISSED:
+        reminder.dismissed_at = now
+        reminder.dismissed_by = user
+        update_fields.extend(['dismissed_at', 'dismissed_by'])
+    elif target_status == Reminder.Status.SNOOZED:
+        reminder.snoozed_until = snoozed_until
+        update_fields.append('snoozed_until')
+
+    reminder.version += 1
+    update_fields.append('version')
+    reminder.save(update_fields=update_fields)
+    _emit_reminder_sync_change(sync_state, reminder)
+    return reminder
+
+
+def acknowledge_reminder(user, reminder_id, expected_version=None):
+    return _transition_reminder_status(
+        user, reminder_id, Reminder.Status.ACKNOWLEDGED, expected_version=expected_version
+    )
+
+
+def dismiss_reminder(user, reminder_id, expected_version=None):
+    return _transition_reminder_status(
+        user, reminder_id, Reminder.Status.DISMISSED, expected_version=expected_version
+    )
+
+
+def snooze_reminder(user, reminder_id, snoozed_until, expected_version=None):
+    return _transition_reminder_status(
+        user,
+        reminder_id,
+        Reminder.Status.SNOOZED,
+        snoozed_until=snoozed_until,
+        expected_version=expected_version,
+    )

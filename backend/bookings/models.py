@@ -1,8 +1,10 @@
 from decimal import Decimal
 import secrets
+import uuid
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -29,6 +31,13 @@ class Booking(models.Model):
         CANCELLED = 'CANCELLED', 'Cancelled'
 
     # A. Booking identification & audit
+    sync_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+    version = models.PositiveIntegerField(default=1)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     booking_reference = models.CharField(
         max_length=32,
         unique=True,
@@ -126,6 +135,12 @@ class Booking(models.Model):
             models.Index(fields=['organization', 'trip_start_date']),
             models.Index(fields=['organization', 'check_in_date']),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(version__gte=1),
+                name='chk_booking_version_pos',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         if not self.booking_reference:
@@ -147,6 +162,13 @@ class Booking(models.Model):
 class Destination(models.Model):
     """Organization-wide shared destination directory."""
 
+    sync_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+    version = models.PositiveIntegerField(default=1)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     organization = models.ForeignKey(
         'organizations.Organization',
         on_delete=models.CASCADE,
@@ -179,7 +201,11 @@ class Destination(models.Model):
                 Lower('country'),
                 models.F('organization'),
                 name='uniq_destination_org_name_state_country_ci',
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(version__gte=1),
+                name='chk_destination_version_pos',
+            ),
         ]
 
     def __str__(self):
@@ -190,6 +216,13 @@ class Destination(models.Model):
 class Hotel(models.Model):
     """Organization-wide shared hotel directory."""
 
+    sync_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+    version = models.PositiveIntegerField(default=1)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     organization = models.ForeignKey(
         'organizations.Organization',
         on_delete=models.CASCADE,
@@ -232,7 +265,11 @@ class Hotel(models.Model):
                 Lower('destination_name'),
                 models.F('organization'),
                 name='uniq_hotel_org_name_dest_ci',
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(version__gte=1),
+                name='chk_hotel_version_pos',
+            ),
         ]
 
     def __str__(self):
@@ -242,6 +279,11 @@ class Hotel(models.Model):
 class ItineraryStop(models.Model):
     """Ordered destination stop and optional hotel stay snapshot belonging to a booking."""
 
+    sync_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
     booking = models.ForeignKey(
         Booking,
         on_delete=models.CASCADE,

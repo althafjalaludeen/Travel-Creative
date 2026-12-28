@@ -84,9 +84,11 @@ class NotificationDeliverySerializer(serializers.ModelSerializer):
 
 class ReminderSerializer(serializers.ModelSerializer):
     booking_reference = serializers.CharField(source='booking.booking_reference', read_only=True)
+    booking_sync_id = serializers.SerializerMethodField()
     customer_name = serializers.CharField(source='booking.customer_name', read_only=True)
     customer_phone = serializers.CharField(source='booking.customer_phone', read_only=True)
     booking_status = serializers.CharField(source='booking.status', read_only=True)
+    stop_sync_id = serializers.SerializerMethodField()
     destination_name = serializers.SerializerMethodField()
     hotel_name = serializers.SerializerMethodField()
     deliveries = NotificationDeliverySerializer(many=True, read_only=True)
@@ -95,12 +97,16 @@ class ReminderSerializer(serializers.ModelSerializer):
         model = Reminder
         fields = (
             'id',
+            'sync_id',
+            'version',
             'booking',
+            'booking_sync_id',
             'booking_reference',
             'customer_name',
             'customer_phone',
             'booking_status',
             'stop',
+            'stop_sync_id',
             'destination_name',
             'hotel_name',
             'event_type',
@@ -114,6 +120,12 @@ class ReminderSerializer(serializers.ModelSerializer):
             'deliveries',
             'created_at',
         )
+
+    def get_booking_sync_id(self, obj):
+        return str(obj.booking.sync_id) if obj.booking_id else None
+
+    def get_stop_sync_id(self, obj):
+        return str(obj.stop.sync_id) if obj.stop_id else None
 
     def get_destination_name(self, obj):
         if obj.stop and obj.stop.destination_name:

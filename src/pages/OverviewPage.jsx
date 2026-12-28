@@ -14,8 +14,8 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import heroLight from '../assets/hero-light.jpg';
-import heroDark from '../assets/hero-dark.jpg';
+import heroLight from '../assets/hero-light.webp';
+import heroDark from '../assets/hero-dark.webp';
 import { Badge, EmptyState, LoadingState } from '../components/ui';
 import { useAuth } from '../context/useAuth';
 import { useTheme } from '../context/useTheme';

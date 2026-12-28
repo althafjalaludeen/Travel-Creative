@@ -37,10 +37,14 @@ ALLOWED_STATUS_TRANSITIONS = {
 
 
 class DestinationSerializer(serializers.ModelSerializer):
+    sync_id = serializers.UUIDField(required=False)
+
     class Meta:
         model = Destination
         fields = (
             'id',
+            'sync_id',
+            'version',
             'name',
             'state',
             'country',
@@ -49,7 +53,7 @@ class DestinationSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         )
-        read_only_fields = ('id', 'created_at', 'updated_at')
+        read_only_fields = ('id', 'version', 'created_at', 'updated_at')
 
     def validate_name(self, value):
         cleaned = (value or '').strip()
@@ -67,6 +71,7 @@ class DestinationSerializer(serializers.ModelSerializer):
         if org and name:
             qs = Destination.objects.filter(
                 organization=org,
+                deleted_at__isnull=True,
                 name__iexact=name,
                 state__iexact=state,
                 country__iexact=country,
@@ -84,13 +89,18 @@ class DestinationSerializer(serializers.ModelSerializer):
 
 
 class HotelSerializer(serializers.ModelSerializer):
+    sync_id = serializers.UUIDField(required=False)
     destination_label = serializers.CharField(source='destination.name', read_only=True)
+    destination_sync_id = serializers.SerializerMethodField()
 
     class Meta:
         model = Hotel
         fields = (
             'id',
+            'sync_id',
+            'version',
             'destination',
+            'destination_sync_id',
             'destination_label',
             'destination_name',
             'name',
@@ -104,7 +114,17 @@ class HotelSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         )
-        read_only_fields = ('id', 'destination_label', 'created_at', 'updated_at')
+        read_only_fields = (
+            'id',
+            'version',
+            'destination_sync_id',
+            'destination_label',
+            'created_at',
+            'updated_at',
+        )
+
+    def get_destination_sync_id(self, obj):
+        return str(obj.destination.sync_id) if obj.destination_id else None
 
     def validate_name(self, value):
         cleaned = (value or '').strip()
@@ -137,6 +157,7 @@ class HotelSerializer(serializers.ModelSerializer):
         if org and name:
             qs = Hotel.objects.filter(
                 organization=org,
+                deleted_at__isnull=True,
                 name__iexact=name,
                 destination_name__iexact=dest_name,
             )
@@ -154,6 +175,9 @@ class HotelSerializer(serializers.ModelSerializer):
 
 class ItineraryStopSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(required=False)
+    sync_id = serializers.UUIDField(required=False)
+    destination_sync_id = serializers.SerializerMethodField()
+    hotel_sync_id = serializers.SerializerMethodField()
     save_hotel_to_directory = serializers.BooleanField(write_only=True, required=False, default=False)
     save_destination_to_directory = serializers.BooleanField(write_only=True, required=False, default=False)
 
@@ -161,12 +185,15 @@ class ItineraryStopSerializer(serializers.ModelSerializer):
         model = ItineraryStop
         fields = (
             'id',
+            'sync_id',
             'order',
             'destination',
+            'destination_sync_id',
             'destination_name',
             'arrival_date',
             'departure_date',
             'hotel',
+            'hotel_sync_id',
             'hotel_name',
             'hotel_location',
             'hotel_contact_number',
@@ -183,7 +210,18 @@ class ItineraryStopSerializer(serializers.ModelSerializer):
             'save_hotel_to_directory',
             'save_destination_to_directory',
         )
-        read_only_fields = ('is_migrated_legacy', 'migrated_modified')
+        read_only_fields = (
+            'destination_sync_id',
+            'hotel_sync_id',
+            'is_migrated_legacy',
+            'migrated_modified',
+        )
+
+    def get_destination_sync_id(self, obj):
+        return str(obj.destination.sync_id) if obj.destination_id else None
+
+    def get_hotel_sync_id(self, obj):
+        return str(obj.hotel.sync_id) if obj.hotel_id else None
 
     def validate_hotel_contact_number(self, value):
         cleaned = (value or '').strip()
@@ -239,6 +277,7 @@ class ItineraryStopSerializer(serializers.ModelSerializer):
 
 
 class BookingSerializer(serializers.ModelSerializer):
+    sync_id = serializers.UUIDField(required=False)
     created_by_name = serializers.SerializerMethodField()
     created_by_email = serializers.EmailField(source='created_by.email', read_only=True)
     updated_by_name = serializers.SerializerMethodField()
@@ -250,6 +289,8 @@ class BookingSerializer(serializers.ModelSerializer):
         model = Booking
         fields = (
             'id',
+            'sync_id',
+            'version',
             'booking_reference',
             'category',
             'status',
@@ -294,6 +335,7 @@ class BookingSerializer(serializers.ModelSerializer):
         )
         read_only_fields = (
             'id',
+            'version',
             'booking_reference',
             'organization',
             'organization_name',

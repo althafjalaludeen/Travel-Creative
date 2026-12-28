@@ -7,7 +7,7 @@
 /* Hero Welcome Banner */
 .tc-hero {
   position: relative;
-  min-height: 184px;
+  min-height: 172px;
   border-radius: var(--radius-xl);
   overflow: hidden;
   border: 1px solid var(--border-subtle);
@@ -121,7 +121,8 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: var(--space-4) var(--space-5);
+  padding: 18px 20px;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -207,7 +208,7 @@
 /* 4-Column Operational Grid */
 .tc-ops-grid {
   display: grid;
-  grid-template-columns: 1.1fr 1.05fr 1.1fr 0.85fr;
+  grid-template-columns: 1.08fr 1.05fr 1.08fr 0.84fr;
   gap: var(--space-4);
   align-items: stretch;
 }
@@ -453,9 +454,10 @@
 
 @media (max-width: 640px) {
   .tc-hero {
+    min-height: 156px;
     flex-direction: column-reverse;
     align-items: flex-start;
-    gap: var(--space-4);
+    gap: var(--space-3);
     padding: var(--space-5);
   }
 
